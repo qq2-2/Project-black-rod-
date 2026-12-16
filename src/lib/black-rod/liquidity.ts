@@ -27,6 +27,7 @@ export interface LiquidityLevel {
   strength: "WEAK" | "MODERATE" | "STRONG";
 
   swingIndex: number | null;
+  confirmationIndex: number | null;
 
   referenceCount: number;
 
@@ -47,6 +48,7 @@ export interface EqualLevel {
   referencePrices: number[];
 
   swingIndices: number[];
+  confirmationIndex: number;
 
   tolerancePercent: number;
 }
@@ -59,7 +61,18 @@ export interface PreviousPeriodLiquidity {
   previousWeekLow: LiquidityLevel | null;
 }
 
+export interface LiquiditySweepEvent {
+  direction: "BULLISH" | "BEARISH";
+  liquidityType: LiquidityType;
+  level: LiquidityLevel;
+  candleIndex: number;
+  datetime: string;
+  wickExtreme: number;
+  close: number;
+}
+
 export interface LiquidityAnalysis {
+  sweeps: LiquiditySweepEvent[];
   buySide: LiquidityLevel[];
   sellSide: LiquidityLevel[];
 
@@ -286,6 +299,7 @@ function clusterEqualLevels(
       swingIndices: cluster.map(
         (swing) => swing.index
       ),
+      confirmationIndex: latestSwing.index + Math.max(0, latestSwing.rightBars ?? 0),
       tolerancePercent,
     });
   }
@@ -313,6 +327,7 @@ function createSwingLiquidity(
       "SWING"
     ),
     swingIndex: swing.index,
+    confirmationIndex: swing.index + Math.max(0, swing.rightBars ?? 0),
     referenceCount: 1,
     referencePrices: [
       swing.price,
@@ -342,6 +357,7 @@ function createEqualLiquidity(
       equalLevel.swingIndices.at(
         -1
       ) ?? null,
+    confirmationIndex: equalLevel.confirmationIndex,
     referenceCount:
       equalLevel.referenceCount,
     referencePrices:
@@ -387,6 +403,7 @@ function getPreviousDayHigh(
       previousDay.datetime,
     strength: "STRONG",
     swingIndex: null,
+    confirmationIndex: null,
     referenceCount: 1,
     referencePrices: [
       previousDay.high,
@@ -431,6 +448,7 @@ function getPreviousDayLow(
       previousDay.datetime,
     strength: "STRONG",
     swingIndex: null,
+    confirmationIndex: null,
     referenceCount: 1,
     referencePrices: [
       previousDay.low,
@@ -559,6 +577,7 @@ function getPreviousWeekHigh(
       referenceCandle?.datetime ?? "",
     strength: "STRONG",
     swingIndex: null,
+    confirmationIndex: null,
     referenceCount:
       previousWeekCandles.length,
     referencePrices:
@@ -688,6 +707,7 @@ function getPreviousWeekLow(
       referenceCandle?.datetime ?? "",
     strength: "STRONG",
     swingIndex: null,
+    confirmationIndex: null,
     referenceCount:
       previousWeekCandles.length,
     referencePrices:
@@ -804,6 +824,50 @@ function deduplicateLiquidity(
   }
 
   return result;
+}
+
+function detectLiquiditySweeps(
+  candles: SwingCandle[],
+  buySide: LiquidityLevel[],
+  sellSide: LiquidityLevel[]
+): LiquiditySweepEvent[] {
+  const events: LiquiditySweepEvent[] = [];
+  const levels = [
+    ...buySide.map((level) => ({ level, direction: "BEARISH" as const })),
+    ...sellSide.map((level) => ({ level, direction: "BULLISH" as const })),
+  ];
+
+  for (let candleIndex = 0; candleIndex < candles.length; candleIndex += 1) {
+    const candle = candles[candleIndex];
+    if (!candle || !isValidCandle(candle)) continue;
+
+    for (const candidate of levels) {
+      const { level, direction } = candidate;
+      if (!Number.isFinite(level.price) || level.price <= 0) continue;
+      // A swing pool cannot be swept before its pivot exists and is confirmed.
+      if (level.confirmationIndex !== null && candleIndex <= level.confirmationIndex) continue;
+      const levelTime = Date.parse(level.datetime);
+      const candleTime = Date.parse(candle.datetime);
+      if (Number.isFinite(levelTime) && Number.isFinite(candleTime) && candleTime <= levelTime) continue;
+
+      const swept = direction === "BEARISH"
+        ? candle.high > level.price && candle.close < level.price
+        : candle.low < level.price && candle.close > level.price;
+      if (!swept) continue;
+
+      events.push({
+        direction,
+        liquidityType: level.type,
+        level,
+        candleIndex,
+        datetime: candle.datetime,
+        wickExtreme: direction === "BEARISH" ? candle.high : candle.low,
+        close: candle.close,
+      });
+    }
+  }
+
+  return events.sort((a, b) => a.candleIndex - b.candleIndex);
 }
 
 export function analyzeLiquidity(
@@ -1008,7 +1072,14 @@ export function analyzeLiquidity(
         )
       : null;
 
+  const sweeps = detectLiquiditySweeps(
+    candles,
+    limitedBuySide,
+    limitedSellSide
+  );
+
   return {
+    sweeps,
     buySide: limitedBuySide,
     sellSide: limitedSellSide,
 

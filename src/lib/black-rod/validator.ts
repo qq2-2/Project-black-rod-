@@ -239,7 +239,6 @@ function getNearestLiquidity(
 }
 
 function detectLiquiditySweep(
-  currentPrice: number,
   liquidity: LiquidityAnalysis
 ): {
   bullish: boolean;
@@ -247,23 +246,17 @@ function detectLiquiditySweep(
   reason: string;
   level: LiquidityLevel | null;
 } {
-  /*
-   * LiquidityAnalysis currently maps liquidity pools
-   * but does not expose a dedicated sweep event.
-   *
-   * Do not infer a sweep from current price alone.
-   * A sweep detector will be added to liquidity.ts and
-   * consumed here later.
-   */
-  void currentPrice;
-  void liquidity;
-
+  const latest = liquidity.sweeps?.at(-1) ?? null;
+  if (!latest) {
+    return { bullish: false, bearish: false, reason: "No confirmed wick-through-and-reclaim liquidity sweep exists in the supplied candle history.", level: null };
+  }
+  const bullish = latest.direction === "BULLISH";
+  const bearish = latest.direction === "BEARISH";
   return {
-    bullish: false,
-    bearish: false,
-    reason:
-      "No dedicated liquidity-sweep event is available.",
-    level: null,
+    bullish,
+    bearish,
+    reason: `${latest.direction} sweep of ${latest.level.source} ${latest.liquidityType} at ${latest.level.price}; wick ${latest.wickExtreme}, close reclaimed to ${latest.close}.`,
+    level: latest.level,
   };
 }
 
@@ -873,11 +866,7 @@ export function validateEntry(
       confluence
     );
 
-  const sweep =
-    detectLiquiditySweep(
-      currentPrice,
-      liquidity
-    );
+  const sweep = detectLiquiditySweep(liquidity);
 
   const structureShift =
     hasStructureShift(

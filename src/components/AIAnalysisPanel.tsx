@@ -15,6 +15,9 @@ interface Analysis {
   reasoning: string;
   keyLevels: KeyLevel[];
   generatedAt: string;
+  pipeline?: {
+    stages?: Record<string, { status: string; model?: string; message?: string | null }>;
+  };
 }
 
 export default function AIAnalysisPanel() {
@@ -56,9 +59,32 @@ export default function AIAnalysisPanel() {
           AI market analysis
         </h2>
         <span className="text-xs text-[#8891A0]">
-          Gemini
+          Four-stage AI council
         </span>
       </div>
+
+      {analysis.pipeline?.stages && (
+        <div className="mb-5 rounded-lg border border-[#23262F] p-3">
+          <p className="mb-3 text-xs uppercase tracking-wide text-[#8891A0]">
+            Analyst pipeline
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {([
+              ["Structure", analysis.pipeline.stages.structure],
+              ["Liquidity / ICT", analysis.pipeline.stages.liquidityIct],
+              ["Challenger", analysis.pipeline.stages.challenger],
+              ["Final audit", analysis.pipeline.stages.finalAudit],
+            ] as const).map(([label, stage]) => (
+              <div key={label} className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[#C7CDD6]">{label}</span>
+                <span className={stage?.status === "SUCCESS" ? "text-green-400" : "text-yellow-400"}>
+                  {stage?.status ?? "UNKNOWN"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="space-y-4">
         <div>

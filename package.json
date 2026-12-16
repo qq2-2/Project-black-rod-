@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:engine": "node scripts/test-black-rod-engine.cjs",
+    "test:ai-pipeline": "node tests/ai-pipeline-config.test.cjs"
   },
   "dependencies": {
     "next": "15.5.18",

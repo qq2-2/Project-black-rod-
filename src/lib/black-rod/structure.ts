@@ -498,167 +498,90 @@ function detectStructureEvents(
   highs: SwingPoint[],
   lows: SwingPoint[],
   options: Required<StructureOptions>
-): StructureEvent[] {
+): { events: StructureEvent[]; protectedHigh: SwingPoint | null; protectedLow: SwingPoint | null } {
   const events: StructureEvent[] = [];
+  let bias: StructureBias = "NEUTRAL";
+  let protectedHigh: SwingPoint | null = null;
+  let protectedLow: SwingPoint | null = null;
+  const orderedHighs = [...highs].sort((a, b) => a.index - b.index);
+  const orderedLows = [...lows].sort((a, b) => a.index - b.index);
+  const activeHighs: SwingPoint[] = [];
+  const activeLows: SwingPoint[] = [];
+  const brokenHighs = new Set<number>();
+  const brokenLows = new Set<number>();
+  let highCursor = 0;
+  let lowCursor = 0;
 
-  if (!candles.length) {
-    return events;
-  }
+  // Walk forward candle-by-candle. A pivot is not eligible for a
+  // break until its right-side confirmation candles have closed.
+  for (let candleIndex = 0; candleIndex < candles.length; candleIndex += 1) {
+    const candle = candles[candleIndex];
+    if (!candle || !isValidCandle(candle)) continue;
 
-  let bias: StructureBias =
-    "NEUTRAL";
-
-  const processedHighBreaks =
-    new Set<number>();
-
-  const processedLowBreaks =
-    new Set<number>();
-
-  /*
-   * We process confirmed swing levels in
-   * chronological order.
-   *
-   * A bullish break occurs when a candle CLOSES
-   * above a confirmed swing high.
-   *
-   * A bearish break occurs when a candle CLOSES
-   * below a confirmed swing low.
-   *
-   * Wicks alone do NOT count as structure breaks.
-   */
-  const allSwings = [
-    ...highs,
-    ...lows,
-  ].sort(
-    (a, b) =>
-      a.index - b.index
-  );
-
-  for (const swing of allSwings) {
-    if (swing.type === "HIGH") {
-      if (
-        processedHighBreaks.has(
-          swing.index
-        )
-      ) {
-        continue;
-      }
-
-      const breakIndex =
-        hasCandleClosedAbove(
-          candles,
-          swing.index +
-            1,
-          swing.price,
-          options.minimumBreakPercent
-        );
-
-      if (
-        breakIndex === null
-      ) {
-        continue;
-      }
-
-      processedHighBreaks.add(
-        swing.index
-      );
-
-      let eventType: StructureEventType;
-
-      if (bias === "BEARISH") {
-        eventType =
-          isStrongBreak(
-            candles,
-            breakIndex,
-            options.displacementBodyMultiplier
-          )
-            ? "MSS"
-            : "CHoCH";
-      } else {
-        eventType = "BOS";
-      }
-
-      const event =
-        buildBullishBreakEvent(
-          candles,
-          swing,
-          breakIndex,
-          bias,
-          eventType,
-          options.displacementBodyMultiplier
-        );
-
-      if (event) {
-        events.push(event);
-        bias = "BULLISH";
-      }
-    } else {
-      if (
-        processedLowBreaks.has(
-          swing.index
-        )
-      ) {
-        continue;
-      }
-
-      const breakIndex =
-        hasCandleClosedBelow(
-          candles,
-          swing.index +
-            1,
-          swing.price,
-          options.minimumBreakPercent
-        );
-
-      if (
-        breakIndex === null
-      ) {
-        continue;
-      }
-
-      processedLowBreaks.add(
-        swing.index
-      );
-
-      let eventType: StructureEventType;
-
-      if (bias === "BULLISH") {
-        eventType =
-          isStrongBreak(
-            candles,
-            breakIndex,
-            options.displacementBodyMultiplier
-          )
-            ? "MSS"
-            : "CHoCH";
-      } else {
-        eventType = "BOS";
-      }
-
-      const event =
-        buildBearishBreakEvent(
-          candles,
-          swing,
-          breakIndex,
-          bias,
-          eventType,
-          options.displacementBodyMultiplier
-        );
-
-      if (event) {
-        events.push(event);
-        bias = "BEARISH";
-      }
+    while (highCursor < orderedHighs.length) {
+      const swing = orderedHighs[highCursor];
+      if (!swing || swing.index + Math.max(0, swing.rightBars ?? 0) > candleIndex) break;
+      activeHighs.push(swing);
+      highCursor += 1;
     }
+    while (lowCursor < orderedLows.length) {
+      const swing = orderedLows[lowCursor];
+      if (!swing || swing.index + Math.max(0, swing.rightBars ?? 0) > candleIndex) break;
+      activeLows.push(swing);
+      lowCursor += 1;
+    }
+
+    const brokenAbove = activeHighs.filter((swing) =>
+      !brokenHighs.has(swing.index) &&
+      candle.close > swing.price &&
+      ((candle.close - swing.price) / Math.abs(swing.price || 1)) * 100 >= options.minimumBreakPercent
+    );
+    const brokenBelow = activeLows.filter((swing) =>
+      !brokenLows.has(swing.index) &&
+      candle.close < swing.price &&
+      ((swing.price - candle.close) / Math.abs(swing.price || 1)) * 100 >= options.minimumBreakPercent
+    );
+
+    // If malformed/ambiguous input somehow qualifies both directions,
+    // do not manufacture a directional event from the same candle.
+    if (brokenAbove.length && brokenBelow.length) {
+      for (const swing of brokenAbove) brokenHighs.add(swing.index);
+      for (const swing of brokenBelow) brokenLows.add(swing.index);
+      continue;
+    }
+
+    const bullishBreak = brokenAbove.sort((a, b) => b.index - a.index)[0];
+    const bearishBreak = brokenBelow.sort((a, b) => b.index - a.index)[0];
+    const brokenSwing = bullishBreak ?? bearishBreak;
+    if (!brokenSwing) continue;
+
+    const direction = bullishBreak ? "BULLISH" : "BEARISH";
+    if (direction === "BULLISH") {
+      for (const swing of brokenAbove) brokenHighs.add(swing.index);
+      protectedLow = orderedLows.filter((swing) => swing.index < brokenSwing.index && swing.index + Math.max(0, swing.rightBars ?? 0) <= candleIndex).at(-1) ?? null;
+    } else {
+      for (const swing of brokenBelow) brokenLows.add(swing.index);
+      protectedHigh = orderedHighs.filter((swing) => swing.index < brokenSwing.index && swing.index + Math.max(0, swing.rightBars ?? 0) <= candleIndex).at(-1) ?? null;
+    }
+
+    const previousBias = bias;
+    const strong = isStrongBreak(candles, candleIndex, options.displacementBodyMultiplier);
+    const reversal = (direction === "BULLISH" && bias === "BEARISH") || (direction === "BEARISH" && bias === "BULLISH");
+    const type: StructureEventType = reversal ? (strong ? "MSS" : "CHoCH") : "BOS";
+    const event = direction === "BULLISH"
+      ? buildBullishBreakEvent(candles, brokenSwing, candleIndex, previousBias, type, options.displacementBodyMultiplier)
+      : buildBearishBreakEvent(candles, brokenSwing, candleIndex, previousBias, type, options.displacementBodyMultiplier);
+    if (event) events.push(event);
+    bias = direction;
+    if (direction === "BULLISH") protectedHigh = null;
+    else protectedLow = null;
   }
 
-  return events
-    .sort(
-      (a, b) =>
-        a.candleIndex -
-        b.candleIndex
-    )
-    .slice(-options.maxEvents);
+  return {
+    events: events.slice(-options.maxEvents),
+    protectedHigh: bias === "BEARISH" ? protectedHigh : null,
+    protectedLow: bias === "BULLISH" ? protectedLow : null,
+  };
 }
 
 export function analyzeStructure(
@@ -693,8 +616,8 @@ export function analyzeStructure(
     };
   }
 
-  const validCandles =
-    candles.filter(isValidCandle);
+  // Preserve source candle indices; invalid rows are skipped during
+  // the chronological scan rather than compacting the timeline.
 
   const validHighs =
     swingHighs.filter(
@@ -715,13 +638,13 @@ export function analyzeStructure(
       config.maxPoints
     );
 
-  const events =
-    detectStructureEvents(
-      validCandles,
-      validHighs,
-      validLows,
-      config
-    );
+  const eventAnalysis = detectStructureEvents(
+    candles,
+    validHighs,
+    validLows,
+    config
+  );
+  const events = eventAnalysis.events;
 
   const bosEvents =
     events.filter(
@@ -805,38 +728,8 @@ export function analyzeStructure(
           .at(-1) ?? null
       : null;
 
-  let protectedHigh:
-    SwingPoint | null = null;
-
-  let protectedLow:
-    SwingPoint | null = null;
-
-  /*
-   * In bullish structure, the most recent
-   * meaningful swing low becomes the protected
-   * low.
-   *
-   * In bearish structure, the most recent
-   * meaningful swing high becomes the protected
-   * high.
-   */
-  if (bias === "BULLISH") {
-    protectedLow =
-      validLows.length
-        ? validLows[
-            validLows.length - 1
-          ]
-        : null;
-  }
-
-  if (bias === "BEARISH") {
-    protectedHigh =
-      validHighs.length
-        ? validHighs[
-            validHighs.length - 1
-          ]
-        : null;
-  }
+  const protectedHigh = eventAnalysis.protectedHigh;
+  const protectedLow = eventAnalysis.protectedLow;
 
   return {
     points,

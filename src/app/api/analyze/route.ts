@@ -8,11 +8,14 @@ import {
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-const GEMINI_MODEL = "gemini-3.8-flash";
+const GEMINI_MODEL = "gemini-4-hydrogen";
+const QWEN_MODEL = "qwen/qwen3.8-27b:free";
+const NEMOTRON_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free";
 const MIN_RISK_REWARD = 3.5;
 const TWELVE_DATA_CACHE_SECONDS = 60;
 const ANALYSIS_DEDUPE_MS = 15_000;
-const GEMINI_TIMEOUT_MS = 45_000;
+const GEMINI_TIMEOUT_MS = 90_000;
+const OPENROUTER_TIMEOUT_MS = 90_000;
 
 let recentAnalysisCache:
   | {
@@ -1056,7 +1059,7 @@ export async function GET() {
       return NextResponse.json(
         {
           ...FALLBACK_ANALYSIS,
-          headline: "Gemini API key missing",
+          headline: "Gemini Hydrogen API key missing",
           reasoning:
             "GEMINI_API_KEY is not configured in the Vercel environment variables.",
         },
@@ -1239,176 +1242,222 @@ export async function GET() {
     const generateAnalysis = async (): Promise<
       Record<string, unknown>
     > => {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-        {
+      type StageStatus = "SUCCESS" | "DISABLED" | "UNAVAILABLE" | "QUOTA_EXHAUSTED" | "TIMEOUT" | "INVALID_RESPONSE";
+      type StageResult = { status: StageStatus; model: string; output: string | null; message?: string };
+
+      const analysisId = `br-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const snapshot = {
+        analysisId,
+        capturedAt: new Date().toISOString(),
+        symbol: "XAU/USD",
+        currentPrice: derivedContext.currentPrice,
+        deterministicState: blackRodContext,
+        marketData: marketDataText,
+      };
+      const snapshotText = JSON.stringify(snapshot);
+
+      const readTextFromInteraction = (data: any): string => {
+        const parts = Array.isArray(data?.steps) ? data.steps : [];
+        return parts
+          .filter((step: any) => step?.type === "model_output")
+          .flatMap((step: any) => Array.isArray(step?.content) ? step.content : [])
+          .filter((part: any) => part?.type === "text" && typeof part?.text === "string")
+          .map((part: any) => part.text)
+          .join("\n")
+          .trim();
+      };
+
+      const callHydrogen = async (systemInstruction: string, input: string): Promise<string> => {
+        const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
           method: "POST",
           cache: "no-store",
-          signal: AbortSignal.timeout(
-            GEMINI_TIMEOUT_MS
-          ),
+          signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
           headers: {
             "Content-Type": "application/json",
             "x-goog-api-key": geminiApiKey,
           },
           body: JSON.stringify({
-            systemInstruction: {
-              parts: [
-                {
-                  text: ANALYSIS_PROMPT,
-                },
-              ],
-            },
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    text: `Analyze this XAU/USD market dataset. The JSON contains 1D, 4H, 1H, 15M and 5M candles, objective derived context, and the deterministic Black Rod calculation state.
-
-IMPORTANT:
-- The raw Twelve Data candles are the source of truth for price.
-- Black Rod calculations are deterministic application state and must be treated as the objective calculated market state.
-- Use the raw candles to verify and interpret the Black Rod state; do not invent a conflicting structure event.
-- If Black Rod validation says NO VALID ENTRY YET — WAIT., do not manufacture a trade.
-- Use the full supplied candle history where relevant.
-- Candle rows are [datetime, open, high, low, close].
-- Do not invent missing data.
-- The 5M is execution only.
-- Minimum acceptable R:R for an executable trade is 1:3.5.
-
-BLACK ROD DETERMINISTIC STATE:
-${JSON.stringify(blackRodContext)}
-
-RAW / DERIVED MARKET DATA:
-${marketDataText}`,
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              responseMimeType:
-                "application/json",
-              responseSchema: RESPONSE_SCHEMA,
-              thinkingConfig: {
-                thinkingLevel: "medium",
-              },
-            },
+            model: GEMINI_MODEL,
+            store: false,
+            system_instruction: systemInstruction,
+            input,
+            generation_config: { thinking_level: "medium" },
           }),
+        });
+        const bodyText = await response.text();
+        if (!response.ok) {
+          throw new Error(`Gemini Hydrogen HTTP ${response.status}: ${bodyText.slice(0, 700)}`);
         }
+        const data = JSON.parse(bodyText);
+        const output = readTextFromInteraction(data);
+        if (!output) throw new Error("Gemini Hydrogen returned no model_output text.");
+        return output;
+      };
+
+      const callOpenRouter = async (model: string, systemInstruction: string, input: string): Promise<string> => {
+        const openRouterKey = process.env.OPENROUTER_API_KEY;
+        if (!openRouterKey) throw new Error("OPENROUTER_API_KEY is not configured.");
+        const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          cache: "no-store",
+          signal: AbortSignal.timeout(OPENROUTER_TIMEOUT_MS),
+          headers: {
+            "Authorization": `Bearer ${openRouterKey}`,
+            "Content-Type": "application/json",
+            "X-Title": "Project Black Rod",
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: "system", content: systemInstruction },
+              { role: "user", content: input },
+            ],
+            provider: { allow_fallbacks: false },
+            stream: false,
+          }),
+        });
+        const bodyText = await response.text();
+        if (!response.ok) {
+          const message = bodyText.slice(0, 700);
+          if (response.status === 429) throw new Error(`QUOTA_EXHAUSTED: OpenRouter ${model} returned HTTP 429. ${message}`);
+          throw new Error(`OpenRouter ${model} HTTP ${response.status}: ${message}`);
+        }
+        const data = JSON.parse(bodyText);
+        const output = data?.choices?.[0]?.message?.content;
+        if (typeof output !== "string" || !output.trim()) {
+          throw new Error(`OpenRouter ${model} returned no usable text.`);
+        }
+        return output.trim();
+      };
+
+      const stage = async (
+        model: string,
+        task: () => Promise<string>,
+        enabled: boolean
+      ): Promise<StageResult> => {
+        if (!enabled) return { status: "DISABLED", model, output: null, message: "Required API key is not configured." };
+        try {
+          return { status: "SUCCESS", model, output: await task() };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unknown provider error.";
+          const status: StageStatus =
+            error instanceof Error && error.name === "TimeoutError" ? "TIMEOUT" :
+            message.startsWith("QUOTA_EXHAUSTED:") ? "QUOTA_EXHAUSTED" :
+            /no usable text|no model_output text|invalid response/i.test(message) ? "INVALID_RESPONSE" :
+            "UNAVAILABLE";
+          return { status, model, output: null, message };
+        }
+      };
+
+      const openRouterKey = process.env.OPENROUTER_API_KEY;
+      const structureTask = stage(
+        GEMINI_MODEL,
+        () => callHydrogen(
+          "You are Project Black Rod Stage 1: an independent XAU/USD multi-timeframe structure analyst. Focus on 1D major context, 4H structure, and 1H directional bias. Examine confirmed swing highs/lows, chronological BOS/CHoCH/MSS, displacement, premium/discount, and major support/resistance only where supported by supplied OHLC. Separate facts from interpretation, state uncertainty, and never invent levels. Do not analyze or recommend an executable entry. You receive no other analyst reports.",
+          `Analyze the immutable market snapshot below. Return a concise evidence-based structure report. Explicitly separate observed facts from interpretation.\n\n${snapshotText}`
+        ),
+        true
+      );
+      const qwenTask = stage(
+        QWEN_MODEL,
+        () => callOpenRouter(
+          QWEN_MODEL,
+          "You are Project Black Rod Stage 2: an independent XAU/USD liquidity and ICT analyst. Analyze liquidity pools, BSL/SSL, equal highs/lows, sweeps, displacement, FVG/iFVG, order blocks, inducement, premium/discount and 15M/5M execution evidence. Use only supplied OHLC and deterministic evidence. Do not invent levels. Do not see the Gemini report. Do not make the final trade decision.",
+          `Analyze the same immutable snapshot independently. Return a concise evidence-based liquidity/ICT report, distinguishing confirmed events from candidates.\n\n${snapshotText}`
+        ),
+        Boolean(openRouterKey)
       );
 
-      if (!response.ok) {
-        const errorText =
-          await response.text();
+      // Independent analysts receive the same immutable snapshot and do not receive each other's output.
+      const [structureResult, qwenResult] = await Promise.all([structureTask, qwenTask]);
 
-        console.error(
-          "================================="
-        );
-        console.error(
-          "GEMINI API ERROR"
-        );
-        console.error(
-          "Model:",
-          GEMINI_MODEL
-        );
-        console.error(
-          "Status:",
-          response.status
-        );
-        console.error(
-          "Response:",
-          errorText
-        );
-        console.error(
-          "================================="
-        );
+      const nemotronInput = JSON.stringify({
+        analysisId,
+        capturedAt: snapshot.capturedAt,
+        deterministicState: blackRodContext,
+        structureAnalyst: { status: structureResult.status, output: structureResult.output },
+        liquidityIctAnalyst: { status: qwenResult.status, output: qwenResult.output },
+        originalMarketData: marketDataText,
+      });
+      const nemotronResult = await stage(
+        NEMOTRON_MODEL,
+        () => callOpenRouter(
+          NEMOTRON_MODEL,
+          "You are Project Black Rod Stage 3: the independent challenger. Critically audit the deterministic Black Rod evidence and both analyst reports. Identify unsupported claims, contradictions, missing confirmations, invalid liquidity/sweep interpretations, and any risk/reward or execution errors. Do not simply agree. Never invent prices. Do not produce a final trade recommendation; return objections and evidence only.",
+          `Challenge the preceding reports against the original evidence. The snapshot ID is ${analysisId}.\n\n${nemotronInput}`
+        ),
+        Boolean(openRouterKey)
+      );
 
-        let geminiMessage =
-          `Gemini returned HTTP ${response.status}.`;
-        let geminiStatus =
-          `HTTP_${response.status}`;
+      const pipeline = {
+        analysisId,
+        snapshotCapturedAt: snapshot.capturedAt,
+        stages: {
+          structure: { status: structureResult.status, model: structureResult.model, message: structureResult.message ?? null },
+          liquidityIct: { status: qwenResult.status, model: qwenResult.model, message: qwenResult.message ?? null },
+          challenger: { status: nemotronResult.status, model: nemotronResult.model, message: nemotronResult.message ?? null },
+          finalAudit: { status: "PENDING" as StageStatus | "PENDING", model: GEMINI_MODEL, message: null as string | null },
+        },
+      };
 
-        try {
-          const errorJson =
-            JSON.parse(errorText);
+      const finalInput = JSON.stringify({
+        analysisId,
+        capturedAt: snapshot.capturedAt,
+        originalSnapshot: snapshot,
+        stageReports: {
+          structure: { status: structureResult.status, output: structureResult.output, message: structureResult.message },
+          liquidityIct: { status: qwenResult.status, output: qwenResult.output, message: qwenResult.message },
+          challenger: { status: nemotronResult.status, output: nemotronResult.output, message: nemotronResult.message },
+        },
+        finalRequirements: [
+          "Synthesize only claims supported by the original snapshot.",
+          "Explicitly disclose unavailable/disabled stages; never pretend all four stages succeeded.",
+          "Do not allow AI opinions to override deterministic Black Rod validation.",
+          "Return one JSON object matching the existing analysis response schema.",
+          "The deterministic validator is the sole authority for executable trade validity; if it rejects entry, final bestAction must remain WAIT/NO TRADE.",
+          "Never recommend an executable setup below 1:3.5 risk/reward.",
+        ],
+      });
 
-          geminiMessage =
-            errorJson?.error?.message ||
-            geminiMessage;
-
-          geminiStatus =
-            errorJson?.error?.status ||
-            errorJson?.error?.code ||
-            geminiStatus;
-        } catch {
-          if (errorText) {
-            geminiMessage =
-              errorText.slice(0, 1000);
-          }
-        }
-
+      let responseText = "";
+      try {
+        responseText = await callHydrogen(
+          `${ANALYSIS_PROMPT}\n\nROLE: STAGE 4 — FINAL AUDITOR AND SYNTHESIZER. You receive the immutable evidence plus the reports/statuses from earlier stages. Audit every claim, explicitly resolve disagreements, and produce the final structured JSON. The deterministic Black Rod validator is authoritative and cannot be overridden by AI. If a prior stage is unavailable, disclose that limitation in reasoning.`,
+          `Produce the final Project Black Rod analysis as valid JSON matching this schema: ${JSON.stringify(RESPONSE_SCHEMA)}\n\n${finalInput}`
+        );
+        pipeline.stages.finalAudit.status = "SUCCESS";
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Unknown Gemini Hydrogen final-audit error.";
+        pipeline.stages.finalAudit.status = error instanceof Error && error.name === "TimeoutError" ? "TIMEOUT" : "UNAVAILABLE";
+        pipeline.stages.finalAudit.message = message;
+        console.error("Gemini Hydrogen final audit failed:", message);
         return {
           ...FALLBACK_ANALYSIS,
-          headline:
-            "Gemini API request failed",
-          reasoning:
-            `${geminiStatus}: ${geminiMessage}`,
-          generatedAt:
-            new Date().toISOString(),
-        };
-      }
-
-      const data =
-        await response.json();
-
-      const responseText =
-        data?.candidates?.[0]?.content?.parts
-          ?.map(
-            (part: {
-              text?: string;
-            }) => part?.text || ""
-          )
-          .join("")
-          .trim() || "";
-
-      if (!responseText) {
-        console.error(
-          "Gemini returned no text:",
-          data
-        );
-
-        return {
-          ...FALLBACK_ANALYSIS,
-          headline:
-            "Gemini returned no analysis",
-          reasoning:
-            "Gemini responded successfully, but no usable analysis was returned.",
-          generatedAt:
-            new Date().toISOString(),
+          headline: "Final AI audit unavailable",
+          reasoning: `Gemini Hydrogen could not complete the final audit. No AI trade recommendation is issued. ${message}`,
+          pipeline,
+          blackRod: blackRodContext,
+          generatedAt: new Date().toISOString(),
         };
       }
 
       let parsed: any;
-
       try {
-        parsed = JSON.parse(
-          responseText
-        );
-      } catch {
-        console.error(
-          "Failed to parse Gemini JSON:",
-          responseText
-        );
-
+        const cleaned = responseText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+        const firstBrace = cleaned.indexOf("{");
+        const lastBrace = cleaned.lastIndexOf("}");
+        if (firstBrace < 0 || lastBrace <= firstBrace) throw new Error("No JSON object found.");
+        parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch (error) {
+        pipeline.stages.finalAudit.status = "INVALID_RESPONSE";
+        pipeline.stages.finalAudit.message = error instanceof Error ? error.message : "Invalid JSON.";
         return {
           ...FALLBACK_ANALYSIS,
-          headline:
-            "Invalid Gemini response",
-          reasoning:
-            "Gemini returned a response that could not be converted into the required analysis format.",
-          generatedAt:
-            new Date().toISOString(),
+          headline: "Invalid final audit response",
+          reasoning: "Gemini Hydrogen did not return valid structured analysis. No AI trade recommendation is issued.",
+          pipeline,
+          blackRod: blackRodContext,
+          generatedAt: new Date().toISOString(),
         };
       }
 
@@ -1569,6 +1618,7 @@ ${marketDataText}`,
             derivedContext.currentPrice,
         },
         blackRod: blackRodContext,
+        pipeline,
       };
     };
 

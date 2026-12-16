@@ -112,34 +112,61 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function normalizeCandles(
-  candles: BlackRodCandle[]
+  candles: BlackRodCandle[],
+  label = "candles"
 ): BlackRodCandle[] {
-  return [...candles]
-    .filter(
-      (candle) =>
-        isFiniteNumber(candle.open) &&
-        isFiniteNumber(candle.high) &&
-        isFiniteNumber(candle.low) &&
-        isFiniteNumber(candle.close)
-    )
-    .filter(
-      (candle) =>
-        candle.high >= candle.low &&
-        candle.high >= candle.open &&
-        candle.high >= candle.close &&
-        candle.low <= candle.open &&
-        candle.low <= candle.close
-    )
-    .sort((a, b) => {
-      const aTime = a.datetime
-        ? new Date(a.datetime).getTime()
-        : 0;
-      const bTime = b.datetime
-        ? new Date(b.datetime).getTime()
-        : 0;
+  if (!Array.isArray(candles)) {
+    throw new Error(
+      `BLACK_ROD_ENGINE: ${label} must be an array.`
+    );
+  }
 
-      return aTime - bTime;
-    });
+  // Preserve source indices. Never filter or silently reorder market data:
+  // malformed, duplicate, or out-of-order rows must fail at ingestion.
+  for (let index = 0; index < candles.length; index += 1) {
+    const candle = candles[index];
+    const values = [
+      candle?.open,
+      candle?.high,
+      candle?.low,
+      candle?.close,
+    ];
+
+    if (
+      !candle ||
+      values.some((value) => !isFiniteNumber(value)) ||
+      !candle.datetime ||
+      !Number.isFinite(Date.parse(candle.datetime))
+    ) {
+      throw new Error(
+        `BLACK_ROD_ENGINE: Invalid ${label} row at source index ${index}.`
+      );
+    }
+
+    if (
+      candle.high < candle.low ||
+      candle.high < candle.open ||
+      candle.high < candle.close ||
+      candle.low > candle.open ||
+      candle.low > candle.close
+    ) {
+      throw new Error(
+        `BLACK_ROD_ENGINE: Invalid OHLC bounds in ${label} row at source index ${index}.`
+      );
+    }
+
+    if (index > 0) {
+      const previousTime = Date.parse(candles[index - 1].datetime);
+      const currentTime = Date.parse(candle.datetime);
+      if (currentTime <= previousTime) {
+        throw new Error(
+          `BLACK_ROD_ENGINE: ${label} must be strictly chronological; problem at source index ${index}.`
+        );
+      }
+    }
+  }
+
+  return [...candles];
 }
 
 function getLatestCandle(
@@ -171,7 +198,7 @@ function buildTimeframeState(
   weeklyCandles: BlackRodCandle[] = [],
   options: BlackRodEngineOptions = DEFAULT_ENGINE_OPTIONS
 ): BlackRodTimeframeState {
-  const candles = normalizeCandles(candlesInput);
+  const candles = normalizeCandles(candlesInput, `${timeframe} candles`);
 
   if (!candles.length) {
     throw new Error(
@@ -418,12 +445,14 @@ export function runBlackRodEngine(
 
   const dailyCandles =
     normalizeCandles(
-      input.dailyCandles ?? []
+      input.dailyCandles ?? [],
+      "dailyCandles"
     );
 
   const weeklyCandles =
     normalizeCandles(
-      input.weeklyCandles ?? []
+      input.weeklyCandles ?? [],
+      "weeklyCandles"
     );
 
   const primaryState =
@@ -436,14 +465,20 @@ export function runBlackRodEngine(
       options
     );
 
+  const higherTimeframeInputs = input.higherTimeframes ?? [];
+  if (
+    !Array.isArray(higherTimeframeInputs) ||
+    higherTimeframeInputs.some(
+      (item) => !item || !item.timeframe || !Array.isArray(item.candles)
+    )
+  ) {
+    throw new Error(
+      "BLACK_ROD_ENGINE: Every higher timeframe must include a timeframe label and candle array."
+    );
+  }
+
   const higherTimeframes =
-    (input.higherTimeframes ?? [])
-      .filter(
-        (item) =>
-          item &&
-          item.timeframe &&
-          Array.isArray(item.candles)
-      )
+    higherTimeframeInputs
       .map((item) =>
         buildTimeframeState(
           item.timeframe,
@@ -467,7 +502,7 @@ export function runBlackRodEngine(
     timeframe: input.timeframe,
     currentPrice:
       getLatestPrice(
-        normalizeCandles(input.candles),
+        normalizeCandles(input.candles, `${input.timeframe} candles`),
         input.currentPrice
       ),
     state: primaryState,

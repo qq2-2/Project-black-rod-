@@ -59,6 +59,16 @@ const DEFAULT_OPTIONS: Required<SwingDetectionOptions> = {
   maxSwings: 100,
 };
 
+function normalizeOptions(options: SwingDetectionOptions): Required<SwingDetectionOptions> {
+  const merged = { ...DEFAULT_OPTIONS, ...options };
+  return {
+    leftBars: Number.isInteger(merged.leftBars) ? Math.max(1, Math.min(50, merged.leftBars)) : DEFAULT_OPTIONS.leftBars,
+    rightBars: Number.isInteger(merged.rightBars) ? Math.max(1, Math.min(50, merged.rightBars)) : DEFAULT_OPTIONS.rightBars,
+    strengthLookback: Number.isInteger(merged.strengthLookback) ? Math.max(1, Math.min(500, merged.strengthLookback)) : DEFAULT_OPTIONS.strengthLookback,
+    maxSwings: Number.isInteger(merged.maxSwings) ? Math.max(1, Math.min(1000, merged.maxSwings)) : DEFAULT_OPTIONS.maxSwings,
+  };
+}
+
 function isValidCandle(
   candle: SwingCandle
 ): boolean {
@@ -80,7 +90,7 @@ function isSwingHigh(
 ): boolean {
   const current = candles[index];
 
-  if (!current) {
+  if (!current || !isValidCandle(current)) {
     return false;
   }
 
@@ -101,6 +111,7 @@ function isSwingHigh(
     }
 
     const comparisonCandle = candles[i];
+    if (!comparisonCandle || !isValidCandle(comparisonCandle)) return false;
 
     if (
       comparisonCandle.high >=
@@ -121,7 +132,7 @@ function isSwingLow(
 ): boolean {
   const current = candles[index];
 
-  if (!current) {
+  if (!current || !isValidCandle(current)) {
     return false;
   }
 
@@ -142,6 +153,7 @@ function isSwingLow(
     }
 
     const comparisonCandle = candles[i];
+    if (!comparisonCandle || !isValidCandle(comparisonCandle)) return false;
 
     if (
       comparisonCandle.low <=
@@ -229,81 +241,29 @@ function calculateSwingStrength(
   const swingRange =
     candle.high - candle.low;
 
-  const surroundingStart =
-    Math.max(0, index - lookback);
+  // Strength is deliberately causal: only candles before the pivot
+  // are consulted. Future candles are used to CONFIRM a pivot, never
+  // to inflate its historical strength score.
+  const surroundingStart = Math.max(0, index - lookback);
+  let surroundingExtreme = type === "HIGH"
+    ? Number.NEGATIVE_INFINITY
+    : Number.POSITIVE_INFINITY;
 
-  const surroundingEnd =
-    Math.min(
-      candles.length - 1,
-      index + lookback
-    );
-
-  let surroundingExtreme: number;
-
-  if (type === "HIGH") {
-    surroundingExtreme = Number.NEGATIVE_INFINITY;
-
-    for (
-      let i = surroundingStart;
-      i <= surroundingEnd;
-      i += 1
-    ) {
-      if (i === index) {
-        continue;
-      }
-
-      const high = candles[i]?.high;
-
-      if (
-        Number.isFinite(high) &&
-        high > surroundingExtreme
-      ) {
-        surroundingExtreme = high;
-      }
-    }
-
-    if (
-      !Number.isFinite(
-        surroundingExtreme
-      )
-    ) {
-      return "WEAK";
-    }
-  } else {
-    surroundingExtreme = Number.POSITIVE_INFINITY;
-
-    for (
-      let i = surroundingStart;
-      i <= surroundingEnd;
-      i += 1
-    ) {
-      if (i === index) {
-        continue;
-      }
-
-      const low = candles[i]?.low;
-
-      if (
-        Number.isFinite(low) &&
-        low < surroundingExtreme
-      ) {
-        surroundingExtreme = low;
-      }
-    }
-
-    if (
-      !Number.isFinite(
-        surroundingExtreme
-      )
-    ) {
-      return "WEAK";
+  for (let i = surroundingStart; i < index; i += 1) {
+    const comparison = candles[i];
+    if (!comparison || !isValidCandle(comparison)) continue;
+    if (type === "HIGH") {
+      surroundingExtreme = Math.max(surroundingExtreme, comparison.high);
+    } else {
+      surroundingExtreme = Math.min(surroundingExtreme, comparison.low);
     }
   }
 
-  const excursion =
-    type === "HIGH"
-      ? candle.high - surroundingExtreme
-      : surroundingExtreme - candle.low;
+  if (!Number.isFinite(surroundingExtreme)) return "WEAK";
+
+  const excursion = type === "HIGH"
+    ? Math.max(0, candle.high - surroundingExtreme)
+    : Math.max(0, surroundingExtreme - candle.low);
 
   const rangeScore =
     swingRange / averageRange;
@@ -402,10 +362,7 @@ export function detectSwingHighs(
   candles: SwingCandle[],
   options: SwingDetectionOptions = {}
 ): SwingPoint[] {
-  const config = {
-    ...DEFAULT_OPTIONS,
-    ...options,
-  };
+  const config = normalizeOptions(options);
 
   if (
     !Array.isArray(candles) ||
@@ -414,11 +371,11 @@ export function detectSwingHighs(
     return [];
   }
 
-  const validCandles =
-    candles.filter(isValidCandle);
+  // Keep original indices intact; invalid rows block adjacent pivots
+  // instead of compressing history and shifting every later index.
 
   if (
-    validCandles.length <
+    candles.length <
     config.leftBars +
       config.rightBars +
       1
@@ -445,7 +402,7 @@ export function detectSwingHighs(
    * confirm that it is actually a swing.
    */
   const lastConfirmedIndex =
-    validCandles.length -
+    candles.length -
     config.rightBars -
     1;
 
@@ -456,7 +413,7 @@ export function detectSwingHighs(
   ) {
     if (
       isSwingHigh(
-        validCandles,
+        candles,
         index,
         config.leftBars,
         config.rightBars
@@ -464,7 +421,7 @@ export function detectSwingHighs(
     ) {
       swings.push(
         createSwingPoint(
-          validCandles,
+          candles,
           index,
           "HIGH",
           config.leftBars,
@@ -487,10 +444,7 @@ export function detectSwingLows(
   candles: SwingCandle[],
   options: SwingDetectionOptions = {}
 ): SwingPoint[] {
-  const config = {
-    ...DEFAULT_OPTIONS,
-    ...options,
-  };
+  const config = normalizeOptions(options);
 
   if (
     !Array.isArray(candles) ||
@@ -499,11 +453,11 @@ export function detectSwingLows(
     return [];
   }
 
-  const validCandles =
-    candles.filter(isValidCandle);
+  // Keep original indices intact; invalid rows block adjacent pivots
+  // instead of compressing history and shifting every later index.
 
   if (
-    validCandles.length <
+    candles.length <
     config.leftBars +
       config.rightBars +
       1
@@ -514,7 +468,7 @@ export function detectSwingLows(
   const swings: SwingPoint[] = [];
 
   const lastConfirmedIndex =
-    validCandles.length -
+    candles.length -
     config.rightBars -
     1;
 
@@ -525,7 +479,7 @@ export function detectSwingLows(
   ) {
     if (
       isSwingLow(
-        validCandles,
+        candles,
         index,
         config.leftBars,
         config.rightBars
@@ -533,7 +487,7 @@ export function detectSwingLows(
     ) {
       swings.push(
         createSwingPoint(
-          validCandles,
+          candles,
           index,
           "LOW",
           config.leftBars,
@@ -556,10 +510,7 @@ export function detectSwings(
   candles: SwingCandle[],
   options: SwingDetectionOptions = {}
 ): SwingAnalysis {
-  const config = {
-    ...DEFAULT_OPTIONS,
-    ...options,
-  };
+  const config = normalizeOptions(options);
 
   if (
     !Array.isArray(candles) ||

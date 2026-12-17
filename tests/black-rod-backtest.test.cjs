@@ -1,4 +1,3 @@
-
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -29,7 +28,7 @@ function runTests() {
     "src/app/api/backtest/route.ts"
   );
 
-  // Backtest exports and core interfaces
+  // Backtest exports and core interfaces.
   assert.match(
     backtest,
     /export interface BacktestRequest/,
@@ -54,59 +53,101 @@ function runTests() {
     "Historical backtest function must be exported"
   );
 
-  // Engine integration
+  // Engine integration.
   assert.match(
     backtest,
     /runBlackRodMultiTimeframeEngine/,
-    "Backtest must use the Black Rod engine"
+    "Backtest must use the Black Rod multi-timeframe engine"
   );
 
   assert.match(
     engine,
-    /runBlackRodMultiTimeframeEngine/,
-    "Multi-timeframe engine must exist"
+    /export function runBlackRodMultiTimeframeEngine/,
+    "Multi-timeframe engine function must be exported"
   );
 
-  // Historical data integrity
+  assert.match(
+    engine,
+    /finalValidation/,
+    "Engine must expose final validation"
+  );
+
+  // Historical data validation.
   assert.match(
     backtest,
-    /strictly chronological/,
-    "Backtest must reject unordered candle data"
+    /must be strictly chronological/,
+    "Backtest must reject unordered or duplicate candle timestamps"
   );
 
   assert.match(
     backtest,
     /Invalid OHLC candle/,
-    "Backtest must validate OHLC candle data"
+    "Backtest must validate OHLC candle bounds"
   );
 
-  // Prevent future candle data from entering earlier evaluations
+  assert.match(
+    engine,
+    /must be strictly chronological/,
+    "Engine must reject unordered or duplicate candle timestamps"
+  );
+
+  assert.match(
+    engine,
+    /Invalid OHLC bounds/,
+    "Engine must validate OHLC candle bounds"
+  );
+
+  // Look-ahead protection.
   assert.match(
     backtest,
     /candles\.slice\(0,\s*end\s*\+\s*1\)/,
-    "Backtest must use only candles available at evaluation time"
+    "Primary timeframe must be limited to candles available at evaluation"
   );
 
   assert.match(
     backtest,
-    /Date\.parse\(c\.datetime\)\s*<=\s*Date\.parse\(candles\[end\]\.datetime\)/,
-    "Higher-timeframe data must be time-filtered"
-  );
-
-  // Conservative trade outcome handling
-  assert.match(
-    backtest,
-    /stopHit\s*&&\s*targetHit/,
-    "Backtest must handle candles touching stop and target"
+    /timestamp\(candle\)\s*\+\s*durationMs\s*<=\s*evaluationTime/,
+    "Higher-timeframe candles must be fully closed before use"
   );
 
   assert.match(
     backtest,
-    /rMultiple\s*=\s*-1/,
-    "Losses must be recorded as negative one R"
+    /const evaluationTime\s*=\s*timestamp\(signalCandle\)\s*\+\s*primaryDuration/,
+    "Signal evaluation must occur after the primary candle closes"
   );
 
-  // Risk and performance accounting
+  // Trade execution and conservative outcome handling.
+  assert.match(
+    backtest,
+    /for\s*\(\s*let j = end \+ 1;/,
+    "Trade outcome must be evaluated from a subsequent candle"
+  );
+
+  assert.match(
+    backtest,
+    /const stopHit\s*=/,
+    "Backtest must detect stop-loss hits"
+  );
+
+  assert.match(
+    backtest,
+    /const targetHit\s*=/,
+    "Backtest must detect take-profit hits"
+  );
+
+  assert.match(
+    backtest,
+    /if\s*\(stopHit\)\s*\{\s*outcome\s*=\s*"LOSS"/,
+    "Stop-loss must take priority when stop and target are both touched"
+  );
+
+  assert.match(
+    backtest,
+    /const rMultiple\s*=\s*\(\s*directionMultiplier\s*\*\s*\(exit\s*-\s*entry\)\s*\)\s*\/\s*initialRisk/,
+    "R-multiple must be calculated from direction, exit, entry and initial risk"
+  );
+
+  // Spread, risk and performance accounting.
   assert.match(
     backtest,
     /riskPercent/,
@@ -115,30 +156,46 @@ function runTests() {
 
   assert.match(
     backtest,
-    /endingBalance/,
-    "Ending balance must be calculated"
+    /const halfSpread\s*=\s*spread\s*\/\s*2/,
+    "Spread must be split across entry and exit pricing"
   );
 
   assert.match(
     backtest,
-    /winRate/,
+    /endingBalance:\s*balance/,
+    "Ending balance must be returned"
+  );
+
+  assert.match(
+    backtest,
+    /winRate:/,
     "Win rate must be calculated"
   );
 
-  // API integration
+  assert.match(
+    backtest,
+    /outcome:\s*BacktestTrade\["outcome"\]\s*=\s*"OPEN"/,
+    "Unresolved positions must be represented as OPEN"
+  );
+
+  // API integration.
   assert.match(
     route,
     /runHistoricalBacktest/,
-    "Backtest API route must call the historical backtest engine"
+    "Backtest API route must call the historical backtest function"
   );
 
-  console.log("Black Rod historical backtest regression checks passed.");
+  console.log(
+    "Black Rod historical backtest regression checks passed."
+  );
 }
 
 try {
   runTests();
 } catch (error) {
-  console.error("Black Rod backtest regression checks failed:");
+  console.error(
+    "Black Rod backtest regression checks failed:"
+  );
   console.error(error.message);
   process.exitCode = 1;
 }

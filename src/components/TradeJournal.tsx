@@ -69,6 +69,36 @@ export default function TradeJournal() {
   }, []);
 
   useEffect(() => {
+    function handleAnalysisSave(event: Event) {
+      const customEvent = event as CustomEvent<Partial<JournalTrade>>;
+      const detail = customEvent.detail;
+      if (!detail || (detail.side !== "BUY" && detail.side !== "SELL")) return;
+
+      const record: JournalTrade = {
+        id: `analysis-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        createdAt: new Date().toISOString(),
+        symbol: typeof detail.symbol === "string" && detail.symbol.trim()
+          ? detail.symbol.trim().toUpperCase()
+          : "XAUUSDm",
+        side: detail.side,
+        status: "PENDING",
+        outcome: "OPEN",
+        entry: typeof detail.entry === "number" ? detail.entry : null,
+        stopLoss: typeof detail.stopLoss === "number" ? detail.stopLoss : null,
+        takeProfit: typeof detail.takeProfit === "number" ? detail.takeProfit : null,
+        lots: null,
+        pnl: null,
+        notes: typeof detail.notes === "string" ? detail.notes : "Saved from AI analysis.",
+      };
+      setTrades((current) => [record, ...current]);
+      setMessage("AI setup saved to this device's journal.");
+    }
+
+    window.addEventListener("black-rod:journal-add", handleAnalysisSave);
+    return () => window.removeEventListener("black-rod:journal-add", handleAnalysisSave);
+  }, []);
+
+  useEffect(() => {
     if (!loaded) return;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trades));

@@ -380,6 +380,7 @@ export default function AIAnalysisPanel() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [journalSaved, setJournalSaved] = useState(false);
 
   async function runAnalysis() {
     if (loading) return;
@@ -415,6 +416,7 @@ export default function AIAnalysisPanel() {
       }
 
       setAnalysis(json as Analysis);
+      setJournalSaved(false);
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -636,6 +638,37 @@ export default function AIAnalysisPanel() {
                     : "—"}
                 </span>
               </div>
+
+              <button
+                type="button"
+                disabled={!isExecutable || journalSaved}
+                onClick={() => {
+                  const plan = analysis.tradePlan!;
+                  window.dispatchEvent(new CustomEvent("black-rod:journal-add", {
+                    detail: {
+                      symbol: "XAUUSDm",
+                      side: action === "LONG BUY" ? "BUY" : "SELL",
+                      status: "PENDING",
+                      outcome: "OPEN",
+                      entry: plan.entry,
+                      stopLoss: plan.stopLoss,
+                      takeProfit: plan.tp1,
+                      lots: null,
+                      pnl: null,
+                      notes: `Saved from AI analysis. Confidence: ${analysis.confidence}%. ${analysis.headline}\nTP2: ${formatPrice(plan.tp2)} | TP3: ${formatPrice(plan.tp3)}\n${plan.confirmationRequired}`,
+                    },
+                  }));
+                  setJournalSaved(true);
+                }}
+                className="mt-3 w-full rounded-lg border border-[#C9A84C]/50 bg-[#C9A84C]/10 px-4 py-3 text-sm font-semibold text-[#E5C96A] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {journalSaved ? "Setup saved to Trade Journal" : "Save setup to Trade Journal"}
+              </button>
+              {!isExecutable && (
+                <p className="mt-2 text-center text-[11px] text-[#8891A0]">
+                  Only validator-approved BUY or SELL setups can be saved from this button.
+                </p>
+              )}
 
               <ExnessGoldRiskCalculator
                 entry={analysis.tradePlan.entry}

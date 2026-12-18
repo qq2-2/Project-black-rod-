@@ -80,16 +80,24 @@ function TradeLevel({
 function ExnessGoldRiskCalculator({
   entry,
   stopLoss,
+  tp1,
+  tp2,
+  tp3,
   direction,
 }: {
   entry: number | null;
   stopLoss: number | null;
+  tp1: number | null;
+  tp2: number | null;
+  tp3: number | null;
   direction: string;
 }) {
   const [balance, setBalance] = useState("");
   const [riskPercent, setRiskPercent] = useState("0.5");
   const [accountCurrency, setAccountCurrency] = useState("USD");
   const [accountCurrencyPerUsd, setAccountCurrencyPerUsd] = useState("1");
+  const [symbol, setSymbol] = useState("XAUUSDm");
+  const [copyStatus, setCopyStatus] = useState("");
 
   const numericBalance = Number(balance);
   const numericRisk = Number(riskPercent);
@@ -135,6 +143,47 @@ function ExnessGoldRiskCalculator({
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
+
+  const isBuy = direction === "LONG BUY";
+  const estimatedProfit = (target: number | null) => {
+    if (
+      lots == null ||
+      lots < 0.01 ||
+      target == null ||
+      entry == null ||
+      !valid
+    ) return null;
+    const usdPnl = (isBuy ? target - entry : entry - target) * 100 * lots;
+    return usdPnl * conversion;
+  };
+  const stopEstimate =
+    lots != null && lots >= 0.01 && valid && riskCash != null
+      ? lots * distance * 100 * conversion
+      : null;
+
+  const orderTicket = [
+    "BLACK ROD — MANUAL MT5 ORDER TICKET",
+    `Symbol: ${symbol.trim()}`,
+    `Side: ${isBuy ? "BUY" : "SELL"}`,
+    `Volume: ${lots != null && !belowMinimum ? lots.toFixed(2) : "NOT CALCULATED"} lots`,
+    `Planned entry: ${formatPrice(entry)}`,
+    `Stop-loss: ${formatPrice(stopLoss)}`,
+    `Take-profit 1: ${formatPrice(tp1)}`,
+    `Take-profit 2: ${formatPrice(tp2)}`,
+    `Take-profit 3: ${formatPrice(tp3)}`,
+    "Order type: Check live Bid/Ask in MT5 and choose the correct market/pending order type.",
+    "Confirm symbol, volume, SL/TP and margin in MT5 before submitting.",
+  ].join("\\n");
+
+  async function copyTicket() {
+    if (!valid || lots == null || lots < 0.01 || !symbol.trim()) return;
+    try {
+      await navigator.clipboard.writeText(orderTicket);
+      setCopyStatus("Order ticket copied. Paste it into your notes or use it while entering the order in MT5.");
+    } catch {
+      setCopyStatus("Clipboard access was blocked by your browser. Select and copy the ticket details manually.");
+    }
+  }
 
   return (
     <div className="mt-4 rounded-xl border border-[#343945] bg-[#0E1016] p-3 sm:p-4">
@@ -252,6 +301,68 @@ function ExnessGoldRiskCalculator({
             stop-loss to calculate position size.
           </p>
         )}
+      </div>
+
+      <div className="mt-4 rounded-lg border border-[#343945] p-3">
+        <h5 className="font-semibold text-sm text-[#E5E7EB]">Estimated profit / loss</h5>
+        <p className="mt-1 text-[11px] leading-5 text-[#8891A0]">
+          Based on the calculated lot size and the 100 oz/lot assumption. These are gross estimates, not guaranteed outcomes.
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <div className="rounded-lg bg-[#171A22] p-3">
+            <p className="text-[11px] text-[#8891A0]">If stop-loss hits</p>
+            <p className="mt-1 font-mono text-sm font-semibold text-red-300">
+              {stopEstimate == null ? "—" : `−${money(stopEstimate)}`}
+            </p>
+          </div>
+          {[["TP1", tp1], ["TP2", tp2], ["TP3", tp3]].map(([label, target]) => (
+            <div key={String(label)} className="rounded-lg bg-[#171A22] p-3">
+              <p className="text-[11px] text-[#8891A0]">If {label} hits</p>
+              <p className="mt-1 font-mono text-sm font-semibold text-green-300">
+                {estimatedProfit(target as number | null) == null
+                  ? "—"
+                  : `+${money(estimatedProfit(target as number | null))}`}
+              </p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-4 rounded-lg border border-[#343945] p-3">
+        <h5 className="font-semibold text-sm text-[#E5E7EB]">MT5 manual order ticket</h5>
+        <p className="mt-1 text-[11px] leading-5 text-[#8891A0]">
+          Check the exact gold symbol shown in your Exness MT5 app. The default below is a common Standard-account suffix, but your broker's symbol may differ.
+        </p>
+        <label className="mt-3 block text-xs text-[#AAB2BF]">
+          MT5 symbol
+          <input
+            type="text"
+            value={symbol}
+            onChange={(event) => setSymbol(event.target.value)}
+            placeholder="Enter exact MT5 symbol"
+            className="mt-1 w-full rounded-lg border border-[#343945] bg-[#171A22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#C9A84C]"
+          />
+        </label>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+          <div className="rounded-lg bg-[#171A22] p-2.5"><span className="text-[#8891A0]">Side</span><p className="mt-1 font-semibold text-white">{isBuy ? "BUY" : "SELL"}</p></div>
+          <div className="rounded-lg bg-[#171A22] p-2.5"><span className="text-[#8891A0]">Volume</span><p className="mt-1 font-mono font-semibold text-white">{lots != null && !belowMinimum ? lots.toFixed(2) : "—"} lots</p></div>
+          <div className="rounded-lg bg-[#171A22] p-2.5"><span className="text-[#8891A0]">Entry</span><p className="mt-1 font-mono text-white">{formatPrice(entry)}</p></div>
+          <div className="rounded-lg bg-[#171A22] p-2.5"><span className="text-[#8891A0]">Stop-loss</span><p className="mt-1 font-mono text-white">{formatPrice(stopLoss)}</p></div>
+          <div className="rounded-lg bg-[#171A22] p-2.5"><span className="text-[#8891A0]">TP1</span><p className="mt-1 font-mono text-white">{formatPrice(tp1)}</p></div>
+          <div className="rounded-lg bg-[#171A22] p-2.5"><span className="text-[#8891A0]">TP2 / TP3</span><p className="mt-1 font-mono text-white">{formatPrice(tp2)} / {formatPrice(tp3)}</p></div>
+        </div>
+        <button
+          type="button"
+          onClick={copyTicket}
+          disabled={!valid || lots == null || lots < 0.01 || !symbol.trim()}
+          className="mt-3 w-full rounded-lg bg-[#C9A84C] px-4 py-3 text-sm font-bold text-[#111318] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Copy MT5 order ticket
+        </button>
+        {copyStatus && <p role="status" className="mt-2 text-xs leading-5 text-[#C9A84C]">{copyStatus}</p>}
+        <p className="mt-2 text-[11px] leading-5 text-[#8891A0]">
+          This does not place an order. In MT5, verify the live price and choose the correct market, Buy Limit, Buy Stop, Sell Limit or Sell Stop order type. Confirm margin and all levels before submitting.
+        </p>
       </div>
 
       <p className="mt-3 text-[11px] leading-5 text-[#6B7280]">
@@ -529,6 +640,9 @@ export default function AIAnalysisPanel() {
               <ExnessGoldRiskCalculator
                 entry={analysis.tradePlan.entry}
                 stopLoss={analysis.tradePlan.stopLoss}
+                tp1={analysis.tradePlan.tp1}
+                tp2={analysis.tradePlan.tp2}
+                tp3={analysis.tradePlan.tp3}
                 direction={action}
               />
 

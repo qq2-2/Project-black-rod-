@@ -1,11 +1,31 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 interface KeyLevel {
   label: string;
   price: number;
   type: "support" | "resistance";
+}
+
+interface TradePlan {
+  currentPrice: number | null;
+  dailyContext: string;
+  fourHourContext: string;
+  oneHourBias: string;
+  fifteenMinuteStructure: string;
+  fiveMinuteStatus: string;
+  marketCondition: string;
+  liquidityTarget: number | null;
+  bestAction: string;
+  entry: number | null;
+  stopLoss: number | null;
+  tp1: number | null;
+  tp2: number | null;
+  tp3: number | null;
+  riskReward: number | null;
+  confirmationRequired: string;
+  invalidation: string;
 }
 
 interface Analysis {
@@ -14,146 +34,388 @@ interface Analysis {
   headline: string;
   reasoning: string;
   keyLevels: KeyLevel[];
+  tradePlan?: TradePlan;
   generatedAt: string;
   pipeline?: {
-    stages?: Record<string, { status: string; model?: string; message?: string | null }>;
+    stages?: Record<
+      string,
+      {
+        status: string;
+        model?: string;
+        message?: string | null;
+      }
+    >;
   };
+}
+
+function formatPrice(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "—";
+  }
+
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function TradeLevel({
+  label,
+  value,
+}: {
+  label: string;
+  value: number | null | undefined;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-[#23262F] bg-[#0E1016] p-3">
+      <span className="text-xs text-[#8891A0]">{label}</span>
+      <span className="font-mono text-sm font-semibold text-[#E5E7EB]">
+        {formatPrice(value)}
+      </span>
+    </div>
+  );
 }
 
 export default function AIAnalysisPanel() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function fetchAnalysis() {
-      try {
-        const res = await fetch("/api/analyze");
-        const json = await res.json();
-        setAnalysis(json);
-      } catch (error) {
-        console.error("Failed to load analysis", error);
+  async function runAnalysis() {
+    if (loading) return;
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/analyze", {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+        },
+      });
+
+      const json = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          json?.reasoning ||
+            json?.details ||
+            json?.error ||
+            `Analysis request failed (${response.status}).`
+        );
       }
+
+      if (!json || typeof json !== "object" || !json.tradePlan) {
+        throw new Error(
+          json?.reasoning ||
+            "Black Rod returned an incomplete analysis. Please try again."
+        );
+      }
+
+      setAnalysis(json as Analysis);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Unable to complete the analysis. Please try again."
+      );
+    } finally {
+      setLoading(false);
     }
-
-    fetchAnalysis();
-  }, []);
-
-  if (!analysis) {
-    return (
-      <div className="panel p-6 text-[#8891A0]">
-        Generating AI analysis...
-      </div>
-    );
   }
 
   const verdictColor =
-    analysis.verdict === "bullish"
+    analysis?.verdict === "bullish"
       ? "text-green-400"
-      : analysis.verdict === "bearish"
-      ? "text-red-400"
-      : "text-yellow-400";
+      : analysis?.verdict === "bearish"
+        ? "text-red-400"
+        : "text-yellow-400";
+
+  const action = analysis?.tradePlan?.bestAction ?? "";
+  const isExecutable =
+    action === "LONG BUY" || action === "SHORT SELL";
+
+  const actionColor =
+    action === "LONG BUY"
+      ? "text-green-400"
+      : action === "SHORT SELL"
+        ? "text-red-400"
+        : "text-yellow-400";
 
   return (
-    <div className="panel p-6">
-      <div className="mb-4 flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-[#E5E7EB]">
-          AI market analysis
-        </h2>
-        <span className="text-xs text-[#8891A0]">
-          Four-stage AI council
+    <div className="panel p-4 sm:p-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-[#E5E7EB]">
+            Black Rod analysis
+          </h2>
+          <p className="mt-1 text-xs text-[#8891A0]">
+            On-demand XAU/USD multi-timeframe analysis
+          </p>
+        </div>
+
+        <span className="rounded-full border border-[#40391F] bg-[#17150D] px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[#C9A84C]">
+          Manual scan
         </span>
       </div>
 
-      {analysis.pipeline?.stages && (
-        <div className="mb-5 rounded-lg border border-[#23262F] p-3">
-          <p className="mb-3 text-xs uppercase tracking-wide text-[#8891A0]">
-            Analyst pipeline
-          </p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {([
-              ["Structure", analysis.pipeline.stages.structure],
-              ["Liquidity / ICT", analysis.pipeline.stages.liquidityIct],
-              ["Challenger", analysis.pipeline.stages.challenger],
-              ["Final audit", analysis.pipeline.stages.finalAudit],
-            ] as const).map(([label, stage]) => (
-              <div key={label} className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-[#C7CDD6]">{label}</span>
-                <span className={stage?.status === "SUCCESS" ? "text-green-400" : "text-yellow-400"}>
-                  {stage?.status ?? "UNKNOWN"}
-                </span>
-              </div>
-            ))}
-          </div>
+      <button
+        type="button"
+        onClick={runAnalysis}
+        disabled={loading}
+        className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#C9A84C]/40 bg-[#C9A84C] px-4 py-3 text-sm font-bold text-[#111318] transition hover:bg-[#D9BA61] disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {loading ? (
+          <>
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#111318]/30 border-t-[#111318]" />
+            Running Black Rod analysis...
+          </>
+        ) : (
+          <>
+            <span aria-hidden="true">↻</span>
+            {analysis ? "Analyse Again" : "Analyse Now"}
+          </>
+        )}
+      </button>
+
+      <p className="mt-2 text-center text-[11px] text-[#6B7280]">
+        Analysis runs only when you press this button. No continuous scanning.
+      </p>
+
+      {error && (
+        <div
+          role="alert"
+          className="mt-4 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm leading-6 text-red-300"
+        >
+          {error}
         </div>
       )}
 
-      <div className="space-y-4">
-        <div>
-          <p className="text-xs uppercase tracking-wide text-[#8891A0]">
-            Bias
-          </p>
-          <p className={`text-xl font-bold ${verdictColor}`}>
-            {analysis.verdict.toUpperCase()}
-          </p>
-        </div>
-
-        <div>
-          <p className="text-xs uppercase tracking-wide text-[#8891A0]">
-            Confidence
-          </p>
-          <p className="text-[#E5E7EB]">
-            {analysis.confidence}%
-          </p>
-        </div>
-
-        <div>
-          <p className="text-xs uppercase tracking-wide text-[#8891A0]">
-            Headline
-          </p>
+      {!analysis && !loading && !error && (
+        <div className="mt-5 rounded-xl border border-dashed border-[#343945] bg-[#0E1016] px-4 py-8 text-center">
           <p className="font-semibold text-[#E5E7EB]">
-            {analysis.headline}
+            Ready when you are
+          </p>
+          <p className="mt-2 text-sm leading-6 text-[#8891A0]">
+            Tap Analyse Now when you want Black Rod to fetch fresh market data
+            and evaluate the setup. It will not keep analysing in the background.
           </p>
         </div>
+      )}
 
-        <div>
-          <p className="text-xs uppercase tracking-wide text-[#8891A0]">
-            Reasoning
-          </p>
-          <p className="text-sm leading-6 text-[#C7CDD6]">
-            {analysis.reasoning}
-          </p>
-        </div>
+      {analysis && (
+        <div className="mt-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                Market bias
+              </p>
+              <p className={`text-xl font-bold ${verdictColor}`}>
+                {analysis.verdict.toUpperCase()}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                AI confidence
+              </p>
+              <p className="font-mono text-lg font-semibold text-[#E5E7EB]">
+                {Number.isFinite(analysis.confidence)
+                  ? `${analysis.confidence}%`
+                  : "—"}
+              </p>
+            </div>
+          </div>
 
-        <div>
-          <p className="mb-2 text-xs uppercase tracking-wide text-[#8891A0]">
-            Key levels
-          </p>
-          <div className="space-y-2">
-            {analysis.keyLevels.map((level) => (
-              <div
-                key={level.label}
-                className="flex items-center justify-between rounded-lg border border-[#23262F] p-3"
-              >
-                <span className="text-[#E5E7EB]">
-                  {level.label}
-                </span>
-                <span
-                  className={
-                    level.type === "support"
-                      ? "text-green-400"
-                      : "text-red-400"
-                  }
-                >
-                  {level.price}
+          <div>
+            <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+              Analysis
+            </p>
+            <p className="mt-1 font-semibold text-[#E5E7EB]">
+              {analysis.headline}
+            </p>
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#C7CDD6]">
+              {analysis.reasoning}
+            </p>
+          </div>
+
+          {analysis.pipeline?.stages && (
+            <div className="rounded-lg border border-[#23262F] p-3">
+              <p className="mb-3 text-xs uppercase tracking-wide text-[#8891A0]">
+                Four-stage analyst pipeline
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["Structure", analysis.pipeline.stages.structure],
+                    ["Liquidity / ICT", analysis.pipeline.stages.liquidityIct],
+                    ["Challenger", analysis.pipeline.stages.challenger],
+                    ["Final audit", analysis.pipeline.stages.finalAudit],
+                  ] as const
+                ).map(([label, stage]) => (
+                  <div
+                    key={label}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="text-[#C7CDD6]">{label}</span>
+                    <span
+                      className={
+                        stage?.status === "SUCCESS"
+                          ? "text-green-400"
+                          : "text-yellow-400"
+                      }
+                    >
+                      {stage?.status ?? "UNKNOWN"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {analysis.tradePlan && (
+            <div className="rounded-xl border border-[#343945] bg-[#111319] p-3 sm:p-4">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <h3 className="font-semibold text-[#E5E7EB]">
+                  Trade plan
+                </h3>
+                <span className="text-[10px] uppercase tracking-wide text-[#8891A0]">
+                  Black Rod validator
                 </span>
               </div>
-            ))}
-          </div>
-        </div>
 
-        <p className="text-xs text-[#6B7280]">
-          Updated: {analysis.generatedAt}
-        </p>
-      </div>
+              <div className="mb-4 rounded-lg border border-[#23262F] bg-[#0E1016] p-3">
+                <p className="text-[10px] uppercase tracking-wide text-[#8891A0]">
+                  Setup decision
+                </p>
+                <p className={`mt-1 text-lg font-bold ${actionColor}`}>
+                  {action || "NO TRADE"}
+                </p>
+                <p className="mt-1 text-xs leading-5 text-[#8891A0]">
+                  {isExecutable
+                    ? "The deterministic validator approved an entry candidate. Confirm current price and risk before placing any order."
+                    : "No executable entry is currently approved. Do not force a trade."}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <TradeLevel
+                  label="Current price"
+                  value={analysis.tradePlan.currentPrice}
+                />
+                <TradeLevel
+                  label="Planned entry"
+                  value={analysis.tradePlan.entry}
+                />
+                <TradeLevel
+                  label="Stop-loss"
+                  value={analysis.tradePlan.stopLoss}
+                />
+                <TradeLevel
+                  label="Take-profit 1"
+                  value={analysis.tradePlan.tp1}
+                />
+                <TradeLevel
+                  label="Take-profit 2"
+                  value={analysis.tradePlan.tp2}
+                />
+                <TradeLevel
+                  label="Take-profit 3"
+                  value={analysis.tradePlan.tp3}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center justify-between rounded-lg border border-[#23262F] p-3">
+                <span className="text-xs text-[#8891A0]">
+                  Risk / reward
+                </span>
+                <span className="font-mono text-sm font-bold text-[#E5E7EB]">
+                  {analysis.tradePlan.riskReward != null
+                    ? `1:${analysis.tradePlan.riskReward.toFixed(2)}`
+                    : "—"}
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                    1H directional bias
+                  </p>
+                  <p className="mt-1 text-sm text-[#E5E7EB]">
+                    {analysis.tradePlan.oneHourBias}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                    15M setup
+                  </p>
+                  <p className="mt-1 text-sm leading-5 text-[#C7CDD6]">
+                    {analysis.tradePlan.fifteenMinuteStructure}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                    5M execution
+                  </p>
+                  <p className="mt-1 text-sm leading-5 text-[#C7CDD6]">
+                    {analysis.tradePlan.fiveMinuteStatus}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                    Required confirmation
+                  </p>
+                  <p className="mt-1 text-sm leading-5 text-[#C7CDD6]">
+                    {analysis.tradePlan.confirmationRequired}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-[#8891A0]">
+                    Invalidation
+                  </p>
+                  <p className="mt-1 text-sm leading-5 text-[#C7CDD6]">
+                    {analysis.tradePlan.invalidation}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {analysis.keyLevels.length > 0 && (
+            <div>
+              <p className="mb-2 text-xs uppercase tracking-wide text-[#8891A0]">
+                Key levels
+              </p>
+              <div className="space-y-2">
+                {analysis.keyLevels.map((level, index) => (
+                  <div
+                    key={`${level.label}-${index}`}
+                    className="flex items-center justify-between rounded-lg border border-[#23262F] p-3"
+                  >
+                    <span className="text-sm text-[#E5E7EB]">
+                      {level.label}
+                    </span>
+                    <span
+                      className={
+                        level.type === "support"
+                          ? "font-mono text-sm text-green-400"
+                          : "font-mono text-sm text-red-400"
+                      }
+                    >
+                      {formatPrice(level.price)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-[#6B7280]">
+            Generated: {analysis.generatedAt}
+          </p>
+        </div>
+      )}
     </div>
   );
-                  }
+}

@@ -76,6 +76,195 @@ function TradeLevel({
   );
 }
 
+
+function ExnessGoldRiskCalculator({
+  entry,
+  stopLoss,
+  direction,
+}: {
+  entry: number | null;
+  stopLoss: number | null;
+  direction: string;
+}) {
+  const [balance, setBalance] = useState("");
+  const [riskPercent, setRiskPercent] = useState("0.5");
+  const [accountCurrency, setAccountCurrency] = useState("USD");
+  const [accountCurrencyPerUsd, setAccountCurrencyPerUsd] = useState("1");
+
+  const numericBalance = Number(balance);
+  const numericRisk = Number(riskPercent);
+  const conversion = Number(accountCurrencyPerUsd);
+  const distance =
+    entry != null && stopLoss != null
+      ? Math.abs(entry - stopLoss)
+      : NaN;
+
+  const valid =
+    Number.isFinite(numericBalance) &&
+    numericBalance > 0 &&
+    Number.isFinite(numericRisk) &&
+    numericRisk > 0 &&
+    numericRisk <= 100 &&
+    Number.isFinite(conversion) &&
+    conversion > 0 &&
+    Number.isFinite(distance) &&
+    distance > 0 &&
+    (direction === "LONG BUY" || direction === "SHORT SELL");
+
+  // Exness XAUUSD contract size: 100 troy ounces per 1.00 lot.
+  // Gold P/L is first calculated in USD, then converted to account currency.
+  const riskCash = valid ? numericBalance * (numericRisk / 100) : null;
+  const rawLots =
+    valid && riskCash != null
+      ? riskCash / (distance * 100 * conversion)
+      : null;
+  const lots =
+    rawLots != null
+      ? Math.floor((rawLots + Number.EPSILON) * 100) / 100
+      : null;
+  const belowMinimum = lots != null && lots < 0.01;
+  const actualRisk =
+    lots != null && lots >= 0.01 && riskCash != null
+      ? lots * distance * 100 * conversion
+      : null;
+
+  const money = (value: number | null) =>
+    value == null
+      ? "—"
+      : `${accountCurrency} ${value.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+
+  return (
+    <div className="mt-4 rounded-xl border border-[#343945] bg-[#0E1016] p-3 sm:p-4">
+      <div className="mb-3">
+        <h4 className="font-semibold text-[#E5E7EB]">
+          Exness XAUUSD risk calculator
+        </h4>
+        <p className="mt-1 text-xs leading-5 text-[#8891A0]">
+          Standard account · 100 oz contract per 1.00 lot · 0.01 lot minimum.
+          Estimates only; confirm the symbol specifications in MT5.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <label className="text-xs text-[#AAB2BF]">
+          Account balance
+          <input
+            type="number"
+            inputMode="decimal"
+            min="0"
+            step="any"
+            value={balance}
+            onChange={(event) => setBalance(event.target.value)}
+            placeholder="e.g. 100"
+            className="mt-1 w-full rounded-lg border border-[#343945] bg-[#171A22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#C9A84C]"
+          />
+        </label>
+
+        <label className="text-xs text-[#AAB2BF]">
+          Risk per trade (%)
+          <input
+            type="number"
+            inputMode="decimal"
+            min="0.01"
+            max="100"
+            step="0.01"
+            value={riskPercent}
+            onChange={(event) => setRiskPercent(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-[#343945] bg-[#171A22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#C9A84C]"
+          />
+        </label>
+
+        <label className="text-xs text-[#AAB2BF]">
+          Account currency
+          <select
+            value={accountCurrency}
+            onChange={(event) => {
+              const next = event.target.value;
+              setAccountCurrency(next);
+              setAccountCurrencyPerUsd(next === "USD" ? "1" : "");
+            }}
+            className="mt-1 w-full rounded-lg border border-[#343945] bg-[#171A22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#C9A84C]"
+          >
+            <option value="USD">USD</option>
+            <option value="NGN">NGN</option>
+            <option value="EUR">EUR</option>
+            <option value="GBP">GBP</option>
+            <option value="Other">Other</option>
+          </select>
+        </label>
+
+        <label className="text-xs text-[#AAB2BF]">
+          {accountCurrency} per 1 USD
+          <input
+            type="number"
+            inputMode="decimal"
+            min="0"
+            step="any"
+            value={accountCurrencyPerUsd}
+            onChange={(event) =>
+              setAccountCurrencyPerUsd(event.target.value)
+            }
+            disabled={accountCurrency === "USD"}
+            className="mt-1 w-full rounded-lg border border-[#343945] bg-[#171A22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#C9A84C] disabled:opacity-60"
+          />
+        </label>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="rounded-lg border border-[#343945] p-3">
+          <p className="text-[11px] text-[#8891A0]">Entry to stop distance</p>
+          <p className="mt-1 font-mono text-sm text-white">
+            {Number.isFinite(distance) ? distance.toFixed(2) : "—"}
+          </p>
+        </div>
+        <div className="rounded-lg border border-[#343945] p-3">
+          <p className="text-[11px] text-[#8891A0]">Money at risk</p>
+          <p className="mt-1 font-mono text-sm text-white">
+            {money(riskCash)}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-3 rounded-lg border border-[#C9A84C]/30 bg-[#C9A84C]/5 p-3">
+        <p className="text-[11px] uppercase tracking-wide text-[#C9A84C]">
+          Estimated position size
+        </p>
+        <p className="mt-1 font-mono text-2xl font-bold text-[#E5E7EB]">
+          {lots != null && !belowMinimum ? `${lots.toFixed(2)} lots` : "—"}
+        </p>
+        {belowMinimum && (
+          <p className="mt-2 text-xs text-amber-300">
+            Calculated size is below Exness Standard's 0.01 lot minimum. Do not
+            round up; reduce risk or skip this setup.
+          </p>
+        )}
+        {actualRisk != null && (
+          <p className="mt-1 text-xs text-[#AAB2BF]">
+            Estimated risk at rounded size: {money(actualRisk)}
+          </p>
+        )}
+        {!valid && (
+          <p className="mt-2 text-xs text-[#8891A0]">
+            Enter a valid balance and ensure Black Rod has a valid entry and
+            stop-loss to calculate position size.
+          </p>
+        )}
+      </div>
+
+      <p className="mt-3 text-[11px] leading-5 text-[#6B7280]">
+        Assumes the broker's XAUUSD contract size is 100 oz per lot and converts
+        USD P/L using the exchange rate you enter. Excludes spread, slippage,
+        swaps and currency-conversion differences. This is a planning estimate,
+        not a live broker quote. Verify volume, tick value and contract size in
+        MT5 before placing an order.
+      </p>
+    </div>
+  );
+}
+
 export default function AIAnalysisPanel() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [loading, setLoading] = useState(false);
@@ -336,6 +525,12 @@ export default function AIAnalysisPanel() {
                     : "—"}
                 </span>
               </div>
+
+              <ExnessGoldRiskCalculator
+                entry={analysis.tradePlan.entry}
+                stopLoss={analysis.tradePlan.stopLoss}
+                direction={action}
+              />
 
               <div className="mt-4 space-y-3">
                 <div>
